@@ -165,7 +165,7 @@ label{display:grid;gap:4px;font-size:14px;color:var(--mut)}
 .authbox h1{margin-bottom:2px}.authbox .sub{margin:0 0 8px;color:var(--mut)}
 .authbox .btn{width:100%;font-size:16px}
 #loginF,#resetF{display:grid;gap:12px}
-#authMsg{margin:4px 0 0;min-height:24px;color:var(--late);font-size:15px}#authMsg.ok{color:var(--ok)}
+#authMsg{margin:4px 0 0;min-height:24px;color:var(--late);font-size:16px;font-weight:600}#authMsg:not(:empty){padding:12px 14px;border-radius:12px;background:rgb(255 122 99/.12)}#authMsg.ok{color:var(--ok)}#authMsg.ok:not(:empty){background:rgb(80 200 140/.12)}
 .wrap{padding-top:max(clamp(20px,4vw,44px),env(safe-area-inset-top))}
 @media(max-width:640px){
  .top{grid-template-columns:minmax(0,1fr)}
@@ -1009,40 +1009,59 @@ st.addEventListener('click',async()=>{
 /* ---------- login ---------- */
 (()=>{
  const $=id=>document.getElementById(id);
+ const msg=(t,ok)=>{const m=$('authMsg');m.textContent=t;m.className=ok?'ok':'';m.scrollIntoView({block:'nearest'})};
+ window.addEventListener('error',e=>{if($('app').hidden)msg('Erro no site: '+(e.message||e))});
+ window.addEventListener('unhandledrejection',e=>{if($('app').hidden)msg('Erro no site: '+((e.reason&&e.reason.message)||e.reason))});
  if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
  const C=window.AGENDA_CONFIG||{};
- const msg=(t,ok)=>{$('authMsg').textContent=t;$('authMsg').className=ok?'ok':''};
  $('auth').hidden=false;
- if(!C.url||!C.anonKey||!window.supabase){$('loginF').hidden=true;msg('O site ainda não foi ligado ao Supabase: preencha o arquivo config.js.');return}
- const sb=supabase.createClient(C.url,C.anonKey,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
- let started=false,recovery=false;
+ if(!window.supabase){$('loginF').hidden=true;msg('Não consegui carregar o sistema de login. Verifique a internet e recarregue a página.');return}
+ if(!C.url||!C.anonKey){$('loginF').hidden=true;msg('O site ainda não foi ligado ao Supabase: preencha o arquivo config.js.');return}
+ let sb;
+ try{sb=supabase.createClient(C.url,C.anonKey,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,lock:async(n,t,fn)=>await fn()}})}
+ catch(e){msg('Erro ao iniciar o login: '+(e.message||e));return}
+ let started=false,recovery=false,busy=false;
  const here=location.origin+location.pathname;
  const pt=e=>{const m=String(e&&e.message||e);
   if(/invalid login/i.test(m))return'E-mail ou senha incorretos.';
   if(/not confirmed/i.test(m))return'Confirme seu e-mail antes de entrar (veja a caixa de entrada e o spam).';
   if(/already registered|already exists/i.test(m))return'Esse e-mail já tem conta. Toque em Entrar.';
   if(/at least 6|password should be/i.test(m))return'A senha precisa ter pelo menos 6 caracteres.';
-  if(/rate limit|too many/i.test(m))return'Muitas tentativas. Espere alguns minutos e tente de novo.';
-  if(/fetch|network/i.test(m))return'Sem conexão com a internet.';
+  if(/invalid.*email|email.*invalid/i.test(m))return'Esse e-mail não parece válido. Confira se digitou certo.';
+  if(/rate limit|too many|security purposes/i.test(m))return'Muitas tentativas. Espere alguns minutos e tente de novo.';
+  if(/demorou/i.test(m))return m;
+  if(/fetch|network|load failed/i.test(m))return'Sem conexão com o servidor. Verifique a internet e tente de novo.';
   return m};
+ const withTimeout=p=>Promise.race([p,new Promise((_,r)=>setTimeout(()=>r(new Error('O servidor demorou para responder. Tente de novo.')),20000))]);
+ async function run(btn,label,fn){
+  if(busy)return;busy=true;const old=btn.textContent;btn.textContent=label;btn.disabled=true;msg(label,true);
+  try{await withTimeout(fn())}catch(e){msg(pt(e))}finally{busy=false;btn.textContent=old;btn.disabled=false}
+ }
  function start(session){if(started||!session)return;started=true;$('auth').hidden=true;$('app').hidden=false;window.startApp(session.user,sb)}
  function showReset(){$('auth').hidden=false;$('app').hidden=true;$('loginF').hidden=true;$('resetF').hidden=false;msg('Digite a nova senha.',true);$('aN').focus()}
+ const creds=()=>{const e=$('aE').value.trim(),p=$('aP').value;
+  if(!e&&!p){msg('Preencha e-mail e senha.');return null}
+  if(!e){msg('Preencha o e-mail.');return null}
+  if(!p){msg('Preencha a senha.');return null}
+  if(!/^\S+@\S+\.\S+$/.test(e)){msg('Esse e-mail não parece válido. Confira se digitou certo.');return null}
+  return{email:e,password:p}};
+ $('af').addEventListener('submit',ev=>{ev.preventDefault();if(recovery)return;const c=creds();if(!c)return;
+  run($('aIn'),'Entrando…',async()=>{const {data,error}=await sb.auth.signInWithPassword(c);if(error)throw error;start(data.session)})});
+ $('aUp').addEventListener('click',()=>{const c=creds();if(!c)return;if(c.password.length<6)return msg('A senha precisa ter pelo menos 6 caracteres.');
+  run($('aUp'),'Criando conta…',async()=>{const {data,error}=await sb.auth.signUp({...c,options:{emailRedirectTo:here}});if(error)throw error;
+   if(data.session)start(data.session);
+   else if(data.user&&data.user.identities&&data.user.identities.length===0)msg('Esse e-mail já tem conta. Toque em Entrar (ou em Esqueci minha senha).');
+   else msg('Pronto! Enviamos um e-mail de confirmação para '+c.email+'. Abra o link (veja também o spam) e depois entre aqui.',true)})});
+ $('aFg').addEventListener('click',()=>{const e=$('aE').value.trim();if(!e)return msg('Digite seu e-mail acima e toque de novo em “Esqueci minha senha”.');
+  run($('aFg'),'Enviando…',async()=>{const {error}=await sb.auth.resetPasswordForEmail(e,{redirectTo:here});if(error)throw error;msg('Enviamos um link para criar uma nova senha. Abra o e-mail neste aparelho.',true)})});
+ $('aNs').addEventListener('click',()=>{const p=$('aN').value;if(p.length<6)return msg('A senha precisa ter pelo menos 6 caracteres.');
+  run($('aNs'),'Salvando…',async()=>{const {error}=await sb.auth.updateUser({password:p});if(error)throw error;recovery=false;
+   const s2=(await sb.auth.getSession()).data.session;$('resetF').hidden=true;$('loginF').hidden=false;start(s2)})});
  sb.auth.onAuthStateChange((ev,session)=>{
   if(ev==='PASSWORD_RECOVERY'){recovery=true;showReset();return}
-  if(session&&!recovery)start(session);
+  if(session&&!recovery)setTimeout(()=>start(session),0);
  });
- sb.auth.getSession().then(({data})=>{if(data.session&&!recovery)start(data.session)});
- const creds=()=>{const e=$('aE').value.trim(),p=$('aP').value;if(!e||!p){msg('Preencha e-mail e senha.');return null}return{email:e,password:p}};
- $('af').addEventListener('submit',async ev=>{ev.preventDefault();if(recovery)return;const c=creds();if(!c)return;msg('Entrando…',true);
-  const {data,error}=await sb.auth.signInWithPassword(c);if(error)return msg(pt(error));start(data.session)});
- $('aUp').onclick=async()=>{const c=creds();if(!c)return;if(c.password.length<6)return msg('A senha precisa ter pelo menos 6 caracteres.');msg('Criando conta…',true);
-  const {data,error}=await sb.auth.signUp({...c,options:{emailRedirectTo:here}});if(error)return msg(pt(error));
-  if(data.session)start(data.session);else msg(`Enviamos um e-mail de confirmação para ${c.email}. Abra o link e depois entre aqui.`,true)};
- $('aFg').onclick=async()=>{const e=$('aE').value.trim();if(!e)return msg('Digite seu e-mail acima e toque de novo em “Esqueci minha senha”.');
-  const {error}=await sb.auth.resetPasswordForEmail(e,{redirectTo:here});msg(error?pt(error):'Enviamos um link para criar uma nova senha. Abra o e-mail neste aparelho.',!error)};
- $('aNs').onclick=async()=>{const p=$('aN').value;if(p.length<6)return msg('A senha precisa ter pelo menos 6 caracteres.');
-  const {data,error}=await sb.auth.updateUser({password:p});if(error)return msg(pt(error));recovery=false;
-  const s2=(await sb.auth.getSession()).data.session;$('resetF').hidden=true;$('loginF').hidden=false;start(s2)};
+ sb.auth.getSession().then(({data})=>{if(data.session&&!recovery)start(data.session)}).catch(()=>{});
 })();
 </script>
 </body>

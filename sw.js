@@ -1,4 +1,4 @@
-const C='agenda-v1';
+const C='agenda-v2';
 self.addEventListener('install',e=>self.skipWaiting());
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch',e=>{
